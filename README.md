@@ -23,6 +23,18 @@ Open the link on your phone, then use **Add to Home screen** (Chrome: ⋮ menu; 
 - `⇋`: mirror the text
 - `✕`: back to the editor
 
+## Camera mode
+
+Tap **Start with camera**. Your camera fills the screen with the script on top.
+
+- Red button: 3-second countdown, then recording and scrolling start together. Tap again to stop.
+- Filter chips at the top: Original, Vivid, Vivid Warm, Vivid Cool, Dramatic, Mono, Noir. Use − / + to set the strength from -5 to +5.
+- ⇄ switches between front and back camera.
+- The saved video contains only you and the filter, not the script text.
+- "Camera dimming" in the editor darkens the camera behind the text so it stays readable.
+
+Camera access only works over https, so use the GitHub Pages link, not the file opened from your phone's storage.
+
 Keyboard: Space (play/pause), ↑ ↓ (speed), + − (size), Esc (exit).
 
 Your script, speed, size and colours are saved in the browser on that device.
