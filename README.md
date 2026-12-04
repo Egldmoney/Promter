@@ -30,6 +30,8 @@ Tap **Start with camera**. Your camera fills the screen with the script on top.
 - Red button: 3-second countdown, then recording and scrolling start together. Tap again to stop.
 - Filter chips at the top: Original, Vivid, Vivid Warm, Vivid Cool, Dramatic, Mono, Noir. Use − / + to set the strength from -5 to +5.
 - ⇄ switches between front and back camera.
+- Pick the filter before you record; it is locked while recording. "Original" records straight from the camera and gives the smoothest video.
+- The microphone records raw, without the phone's call-style voice processing, for a natural sound.
 - The saved video contains only you and the filter, not the script text.
 - "Camera dimming" in the editor darkens the camera behind the text so it stays readable.
 

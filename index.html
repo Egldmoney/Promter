@@ -184,7 +184,7 @@
     position: absolute; inset: 0; width: 100%; height: 100%;
     object-fit: cover; display: none; background: #000;
   }
-  .stage.camera .cam { display: block; }
+  .stage.camera .cam.show { display: block; }
   .stage.camera.selfie .cam { transform: scaleX(-1); }
   .stage.camera .script { padding-top: 16vh; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
   .stage.camera .guide { top: 16vh; }
@@ -306,6 +306,7 @@
 </main>
 
 <section class="stage" id="stage" aria-label="Prompter">
+  <video class="cam" id="camVideo" muted playsinline autoplay></video>
   <canvas class="cam" id="cam"></canvas>
   <div class="backdrop"></div>
   <div class="scroller" id="scroller">
@@ -552,23 +553,24 @@
   $('mirrorBtn').addEventListener('click', () => { mirrored = !mirrored; store.set('mirror', mirrored ? '1' : '0'); applyMirror(); });
 
   // ---------- Camera ----------
-  const cam = $('cam'), ctx = cam.getContext('2d');
-  const video = document.createElement('video');
-  video.muted = true; video.playsInline = true; video.setAttribute('playsinline', '');
-  let camStream = null, drawRaf = 0, facing = store.get('facing', 'user');
+  const cam = $('cam');
+  const video = $('camVideo');
+  video.muted = true; video.playsInline = true;
+  let camStream = null, drawRaf = 0, drawVfc = 0, facing = store.get('facing', 'user');
 
-  // Intensity steps from -5 to +5 around each look
+  // Each look as plain numbers, intensity k from -5 to +5. Rendered on the GPU.
   const FILTERS = [
-    { name: 'Original', css: () => 'none' },
-    { name: 'Vivid', css: k => `saturate(${1 + 0.07 * k}) contrast(${1 + 0.016 * k})` },
-    { name: 'Vivid Warm', css: k => `saturate(${1 + 0.06 * k}) contrast(${1 + 0.016 * k})`, tint: k => `rgba(255,140,40,${0.045 * Math.max(0, k)})` },
-    { name: 'Vivid Cool', css: k => `saturate(${1 + 0.06 * k}) contrast(${1 + 0.016 * k})`, tint: k => `rgba(40,120,255,${0.045 * Math.max(0, k)})` },
-    { name: 'Dramatic', css: k => `contrast(${1 + 0.06 * k}) saturate(${1 - 0.04 * Math.max(0, k)}) brightness(${1 - 0.016 * Math.max(0, k)})` },
-    { name: 'Mono', css: k => `grayscale(1) contrast(${1 + 0.03 * k})` },
-    { name: 'Noir', css: k => `grayscale(1) contrast(${1.2 + 0.06 * k}) brightness(${0.95 - 0.015 * k})` }
+    { name: 'Original', p: () => ({}) },
+    { name: 'Vivid', p: k => ({ sat: 1 + 0.07 * k, con: 1 + 0.016 * k }) },
+    { name: 'Vivid Warm', p: k => ({ sat: 1 + 0.06 * k, con: 1 + 0.016 * k, warm: Math.max(0, 0.3 + 0.07 * k) }) },
+    { name: 'Vivid Cool', p: k => ({ sat: 1 + 0.06 * k, con: 1 + 0.016 * k, warm: -Math.max(0, 0.3 + 0.07 * k) }) },
+    { name: 'Dramatic', p: k => ({ con: 1.1 + 0.05 * k, sat: 1 - 0.04 * Math.max(0, k), bri: 1 - 0.016 * Math.max(0, k) }) },
+    { name: 'Mono', p: k => ({ gray: 1, con: 1 + 0.03 * k }) },
+    { name: 'Noir', p: k => ({ gray: 1, con: 1.2 + 0.06 * k, bri: 0.95 - 0.015 * k }) }
   ];
   let filterIdx = Math.min(FILTERS.length - 1, Number(store.get('filter', '0')) || 0);
   let level = Math.max(-5, Math.min(5, Number(store.get('level', '3')) || 0));
+  const isRecording = () => recorder && recorder.state === 'recording';
   const filtersEl = $('filters');
   FILTERS.forEach((f, i) => {
     const b = document.createElement('button');
@@ -576,8 +578,10 @@
     b.setAttribute('aria-pressed', String(i === filterIdx));
     b.addEventListener('click', e => {
       e.stopPropagation();
+      if (isRecording()) { toast('Pick the filter before you record'); return; }
       filterIdx = i; store.set('filter', String(i));
       filtersEl.querySelectorAll('.chip').forEach((c, j) => c.setAttribute('aria-pressed', String(j === i)));
+      updatePreview();
     });
     filtersEl.appendChild(b);
   });
@@ -587,21 +591,105 @@
   lvMinus.setAttribute('aria-label', 'Less filter'); lvPlus.setAttribute('aria-label', 'More filter');
   lvOut.className = 'chip'; lvOut.style.pointerEvents = 'none';
   const showLevel = () => { lvOut.textContent = (level > 0 ? '+' : '') + level; };
-  lvMinus.addEventListener('click', e => { e.stopPropagation(); level = Math.max(-5, level - 1); store.set('level', String(level)); showLevel(); });
-  lvPlus.addEventListener('click', e => { e.stopPropagation(); level = Math.min(5, level + 1); store.set('level', String(level)); showLevel(); });
+  const setLevel = v => {
+    if (isRecording()) { toast('Pick the filter before you record'); return; }
+    level = Math.max(-5, Math.min(5, v)); store.set('level', String(level)); showLevel();
+  };
+  lvMinus.addEventListener('click', e => { e.stopPropagation(); setLevel(level - 1); });
+  lvPlus.addEventListener('click', e => { e.stopPropagation(); setLevel(level + 1); });
   showLevel();
   $('cambar').insertBefore(lvPlus, $('flipBtn'));
   $('cambar').insertBefore(lvOut, lvPlus);
   $('cambar').insertBefore(lvMinus, lvOut);
+
+  // ---------- GPU filter (WebGL) ----------
+  let gl = null, glProg = null, glTex = null, U = {};
+  function initGL() {
+    if (gl) return true;
+    try {
+      gl = cam.getContext('webgl', { alpha: false, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+    } catch { gl = null; }
+    if (!gl) return false;
+    const vs = 'attribute vec2 a;varying vec2 v;void main(){v=vec2((a.x+1.)*.5,(1.-a.y)*.5);gl_Position=vec4(a,0.,1.);}';
+    const fs = 'precision mediump float;varying vec2 v;uniform sampler2D t;uniform float sat,con,bri,gray,warm;' +
+      'void main(){vec3 c=texture2D(t,v).rgb*bri;c=(c-.5)*con+.5;' +
+      'float l=dot(c,vec3(.2126,.7152,.0722));c=mix(vec3(l),c,sat);c=mix(c,vec3(l),gray);' +
+      'c.r+=.1*warm;c.b-=.1*warm;gl_FragColor=vec4(clamp(c,0.,1.),1.);}';
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+    glProg = gl.createProgram();
+    gl.attachShader(glProg, sh(gl.VERTEX_SHADER, vs));
+    gl.attachShader(glProg, sh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(glProg);
+    if (!gl.getProgramParameter(glProg, gl.LINK_STATUS)) { gl = null; return false; }
+    gl.useProgram(glProg);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(glProg, 'a');
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    glTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, glTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    ['sat', 'con', 'bri', 'gray', 'warm'].forEach(n => U[n] = gl.getUniformLocation(glProg, n));
+    return true;
+  }
+  let ctx2d = null;
+  function drawOnce() {
+    if (video.readyState < 2 || !video.videoWidth) return;
+    if (cam.width !== video.videoWidth || cam.height !== video.videoHeight) {
+      cam.width = video.videoWidth; cam.height = video.videoHeight;
+    }
+    const q = Object.assign({ sat: 1, con: 1, bri: 1, gray: 0, warm: 0 }, FILTERS[filterIdx].p(level));
+    if (gl) {
+      gl.viewport(0, 0, cam.width, cam.height);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
+      gl.uniform1f(U.sat, q.sat); gl.uniform1f(U.con, q.con); gl.uniform1f(U.bri, q.bri);
+      gl.uniform1f(U.gray, q.gray); gl.uniform1f(U.warm, q.warm);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    } else {
+      // Fallback for phones without WebGL
+      ctx2d = ctx2d || cam.getContext('2d');
+      ctx2d.filter = `grayscale(${q.gray}) brightness(${q.bri}) contrast(${q.con}) saturate(${q.sat})`;
+      ctx2d.drawImage(video, 0, 0, cam.width, cam.height);
+      ctx2d.filter = 'none';
+    }
+  }
+  // Draw exactly once per camera frame, not once per screen refresh
+  function loop() {
+    drawOnce();
+    if ('requestVideoFrameCallback' in video) drawVfc = video.requestVideoFrameCallback(loop);
+    else drawRaf = requestAnimationFrame(loop);
+  }
+  function stopLoop() {
+    cancelAnimationFrame(drawRaf);
+    if (drawVfc && 'cancelVideoFrameCallback' in video) video.cancelVideoFrameCallback(drawVfc);
+    drawRaf = drawVfc = 0;
+  }
+  const filtered = () => filterIdx !== 0;
+  function updatePreview() {
+    stopLoop();
+    const useCanvas = filtered() && camStream;
+    video.classList.toggle('show', !useCanvas);
+    cam.classList.toggle('show', !!useCanvas);
+    if (useCanvas) { if (!gl) initGL(); loop(); }
+  }
 
   async function startCamera() {
     stopCamera();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       toast('Camera needs the https:// link (GitHub Pages)'); return false;
     }
-    const vc = { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } };
+    const vc = { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
+    // Raw microphone: the default "call" processing makes voices sound crackly and pumped
+    const ac = {
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }
+    };
     try {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: vc, audio: true });
+      camStream = await navigator.mediaDevices.getUserMedia({ video: vc, audio: ac });
     } catch (e1) {
       try { camStream = await navigator.mediaDevices.getUserMedia({ video: vc, audio: false }); toast('Recording without sound: microphone blocked'); }
       catch (e2) { toast('Camera blocked. Allow camera access for this site and try again.'); return false; }
@@ -609,42 +697,25 @@
     video.srcObject = camStream;
     try { await video.play(); } catch {}
     stage.classList.toggle('selfie', facing === 'user');
-    cancelAnimationFrame(drawRaf);
-    drawRaf = requestAnimationFrame(drawFrame);
+    updatePreview();
     return true;
   }
   function stopCamera() {
-    cancelAnimationFrame(drawRaf);
+    stopLoop();
     if (camStream) camStream.getTracks().forEach(t => t.stop());
     camStream = null; video.srcObject = null;
-  }
-  function drawFrame() {
-    if (video.readyState >= 2 && video.videoWidth) {
-      if (cam.width !== video.videoWidth || cam.height !== video.videoHeight) {
-        cam.width = video.videoWidth; cam.height = video.videoHeight;
-      }
-      const f = FILTERS[filterIdx];
-      ctx.filter = f.css(level);
-      ctx.drawImage(video, 0, 0, cam.width, cam.height);
-      ctx.filter = 'none';
-      if (f.tint && level > 0) {
-        ctx.globalCompositeOperation = 'soft-light';
-        ctx.fillStyle = f.tint(level); ctx.fillRect(0, 0, cam.width, cam.height);
-        ctx.globalCompositeOperation = 'source-over';
-      }
-    }
-    drawRaf = requestAnimationFrame(drawFrame);
+    video.classList.remove('show'); cam.classList.remove('show');
   }
   $('flipBtn').addEventListener('click', async e => {
     e.stopPropagation();
-    if (recorder && recorder.state === 'recording') { toast('Stop recording to switch camera'); return; }
+    if (isRecording()) { toast('Stop recording to switch camera'); return; }
     facing = facing === 'user' ? 'environment' : 'user';
     store.set('facing', facing);
     await startCamera();
   });
 
   // ---------- Recording ----------
-  let recorder = null, chunks = [], recStart = 0, recTimer = 0, lastVideo = null;
+  let recorder = null, chunks = [], recStart = 0, recTimer = 0, lastVideo = null, canvasTrack = null;
   const recBtn = $('recBtn');
   function pickMime() {
     const list = ['video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -653,24 +724,35 @@
   }
   const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   function startRecording() {
-    if (!camStream || typeof MediaRecorder === 'undefined' || !cam.captureStream) {
+    if (!camStream || typeof MediaRecorder === 'undefined') {
       toast('This browser can not record video'); return;
     }
-    const out = cam.captureStream(30);
-    camStream.getAudioTracks().forEach(t => out.addTrack(t));
+    let out;
+    if (filtered() && cam.captureStream) {
+      // Filtered: frames come from the GPU canvas, one per camera frame
+      const cs = cam.captureStream();
+      canvasTrack = cs.getVideoTracks()[0];
+      out = new MediaStream([canvasTrack, ...camStream.getAudioTracks()]);
+    } else {
+      // Original: record the camera directly, no re-drawing at all
+      out = new MediaStream([...camStream.getVideoTracks(), ...camStream.getAudioTracks()]);
+    }
     const mime = pickMime();
-    try { recorder = new MediaRecorder(out, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined); }
-    catch { recorder = new MediaRecorder(out); }
+    const opts = { videoBitsPerSecond: 6000000, audioBitsPerSecond: 128000 };
+    if (mime) opts.mimeType = mime;
+    try { recorder = new MediaRecorder(out, opts); }
+    catch { try { recorder = new MediaRecorder(out, mime ? { mimeType: mime } : undefined); } catch { recorder = new MediaRecorder(out); } }
     chunks = [];
     recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     recorder.onstop = () => {
+      if (canvasTrack) { canvasTrack.stop(); canvasTrack = null; }
       const type = recorder.mimeType || mime || 'video/webm';
       lastVideo = { blob: new Blob(chunks, { type }), ext: type.includes('mp4') ? 'mp4' : 'webm' };
       const secs = Math.round((Date.now() - recStart) / 1000);
       $('saveInfo').textContent = 'Video ready (' + fmt(secs) + ')';
       $('savePanel').classList.add('on');
     };
-    recorder.start(1000);
+    recorder.start();
     recStart = Date.now();
     recBtn.classList.add('on'); recBtn.setAttribute('aria-label', 'Stop recording');
     $('recTime').classList.add('on'); $('recTime').textContent = '0:00';
