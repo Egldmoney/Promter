@@ -540,6 +540,7 @@
   $('startBtn').addEventListener('click', () => openStage(false));
   $('camBtn').addEventListener('click', () => openStage(true));
   $('exitBtn').addEventListener('click', () => {
+    if (converting) { toast('Wait until the MP4 is ready'); return; }
     if (lastVideo && !confirm('You have an unsaved take. Leave anyway?')) return;
     lastVideo = null; $('savePanel').classList.remove('on');
     closeStage();
@@ -718,7 +719,13 @@
   let recorder = null, chunks = [], recStart = 0, recTimer = 0, lastVideo = null, canvasTrack = null;
   const recBtn = $('recBtn');
   function pickMime() {
-    const list = ['video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    // MP4 + AAC first; otherwise prefer H.264 so the MP4 conversion is a fast copy
+    const list = [
+      'video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.4d0028,mp4a.40.2',
+      'video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2',
+      'video/mp4', 'video/webm;codecs=h264,opus', 'video/x-matroska;codecs=avc1,opus',
+      'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'
+    ];
     for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch {} }
     return '';
   }
@@ -744,13 +751,25 @@
     catch { try { recorder = new MediaRecorder(out, mime ? { mimeType: mime } : undefined); } catch { recorder = new MediaRecorder(out); } }
     chunks = [];
     recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       if (canvasTrack) { canvasTrack.stop(); canvasTrack = null; }
       const type = recorder.mimeType || mime || 'video/webm';
-      lastVideo = { blob: new Blob(chunks, { type }), ext: type.includes('mp4') ? 'mp4' : 'webm' };
+      const raw = new Blob(chunks, { type });
       const secs = Math.round((Date.now() - recStart) / 1000);
-      $('saveInfo').textContent = 'Video ready (' + fmt(secs) + ')';
+      const info = t => { $('saveInfo').textContent = t; };
       $('savePanel').classList.add('on');
+      $('saveBtn').disabled = true;
+      let blob = raw, ext = type.includes('mp4') ? 'mp4' : 'webm';
+      // Already MP4 with AAC from the phone: keep it as is
+      if (!(type.includes('mp4') && /mp4a/i.test(type))) {
+        converting = true;
+        try { blob = await toMp4Aac(raw, info); ext = 'mp4'; }
+        catch (e) { console.error(e); toast('Could not convert to MP4. Saving the original file.'); }
+        converting = false;
+      }
+      lastVideo = { blob, ext };
+      info((ext === 'mp4' ? 'MP4 ready' : 'Video ready') + ' (' + fmt(secs) + ')');
+      $('saveBtn').disabled = false;
     };
     recorder.start();
     recStart = Date.now();
@@ -759,6 +778,67 @@
     recTimer = setInterval(() => { $('recTime').textContent = fmt(Math.floor((Date.now() - recStart) / 1000)); }, 500);
     play();
   }
+  // ---------- MP4 + AAC conversion (ffmpeg, loaded only when needed) ----------
+  const CORE_BASE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/umd/';
+  let ffmpeg = null, ffmpegLoading = null, converting = false;
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      const el = document.createElement('script');
+      el.src = src; el.onload = res; el.onerror = () => rej(new Error('Could not load ' + src));
+      document.head.appendChild(el);
+    });
+  }
+  async function blobURL(url, type) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('Download failed: ' + url);
+    return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type }));
+  }
+  function getFFmpeg(info) {
+    if (ffmpeg) return Promise.resolve(ffmpeg);
+    if (!ffmpegLoading) ffmpegLoading = (async () => {
+      info('Loading MP4 converter (first time only, about 30 MB)…');
+      if (!window.FFmpegWASM) await loadScript('vendor/ffmpeg/ffmpeg.js');
+      const f = new FFmpegWASM.FFmpeg();
+      await f.load({
+        coreURL: await blobURL(CORE_BASE + 'ffmpeg-core.js', 'text/javascript'),
+        wasmURL: await blobURL(CORE_BASE + 'ffmpeg-core.wasm', 'application/wasm')
+      });
+      ffmpeg = f; return f;
+    })().catch(e => { ffmpegLoading = null; throw e; });
+    return ffmpegLoading;
+  }
+  async function toMp4Aac(blob, info) {
+    const f = await getFFmpeg(info);
+    info('Checking video…');
+    const inName = 'in.' + (blob.type.includes('mp4') ? 'mp4' : 'webm');
+    await f.writeFile(inName, new Uint8Array(await blob.arrayBuffer()));
+    let log = '';
+    const onLog = ({ message }) => { log += message + '\n'; };
+    f.on('log', onLog);
+    await f.exec(['-hide_banner', '-i', inName]);
+    f.off('log', onLog);
+    const h264 = /Video:\s*h264/i.test(log);
+    const hasAudio = /Audio:/i.test(log);
+    const aac = /Audio:\s*aac/i.test(log);
+    info(h264 ? 'Making MP4…' : 'Converting to MP4… 0%');
+    const onProg = ({ progress }) => {
+      if (!h264 && progress >= 0 && progress <= 1) info('Converting to MP4… ' + Math.round(progress * 100) + '%');
+    };
+    f.on('progress', onProg);
+    const args = ['-i', inName,
+      ...(h264 ? ['-c:v', 'copy']
+               : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
+                  '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2']),
+      ...(hasAudio ? (aac ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000']) : []),
+      '-movflags', '+faststart', '-y', 'out.mp4'];
+    const code = await f.exec(args);
+    f.off('progress', onProg);
+    if (code !== 0) { try { await f.deleteFile(inName); } catch {} throw new Error('ffmpeg exit ' + code); }
+    const data = await f.readFile('out.mp4');
+    try { await f.deleteFile(inName); await f.deleteFile('out.mp4'); } catch {}
+    return new Blob([data], { type: 'video/mp4' });
+  }
+
   function stopRecording() {
     clearInterval(recTimer);
     recBtn.classList.remove('on'); recBtn.setAttribute('aria-label', 'Record');
@@ -792,6 +872,7 @@
     $('savePanel').classList.remove('on'); lastVideo = null;
   });
   $('discardBtn').addEventListener('click', () => {
+    if (converting) { toast('Wait until the MP4 is ready'); return; }
     if (!confirm('Delete this take?')) return;
     $('savePanel').classList.remove('on'); lastVideo = null;
   });

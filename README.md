@@ -5,7 +5,7 @@ A simple teleprompter for recording in the car. Paste a script, set speed, text 
 ## Deploy on GitHub Pages
 
 1. Create a new public repository on GitHub, for example `car-prompter`.
-2. Upload `index.html`, `manifest.json`, `icon.svg` and this `README.md` to the root of the repository.
+2. Upload `index.html`, `manifest.json`, `icon.svg`, this `README.md` and the `vendor` folder to the root of the repository.
 3. Go to **Settings → Pages**.
 4. Under **Build and deployment**, set **Source** to **Deploy from a branch**, branch `main`, folder `/ (root)`, and save.
 5. After a minute the app is live at `https://<your-username>.github.io/car-prompter/`.
@@ -34,6 +34,12 @@ Tap **Start with camera**. Your camera fills the screen with the script on top.
 - The microphone records raw, without the phone's call-style voice processing, for a natural sound.
 - The saved video contains only you and the filter, not the script text.
 - "Camera dimming" in the editor darkens the camera behind the text so it stays readable.
+
+### MP4 export
+
+Videos are always saved as MP4 (H.264 video, AAC sound). If the phone can record that directly, the file is saved as is. Otherwise the app converts it after you stop recording: the first time it downloads a converter (about 30 MB, then cached), so you need internet that first time. Conversion takes a few seconds; on phones that can't record H.264 at all it takes longer, and a percentage is shown.
+
+The `vendor/ffmpeg` folder must be in the repo with the same folder structure, or the conversion won't work.
 
 Camera access only works over https, so use the GitHub Pages link, not the file opened from your phone's storage.
 
