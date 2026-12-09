@@ -140,6 +140,17 @@
     white-space: pre-wrap; overflow-wrap: break-word;
   }
   .stage.mirror .script { transform: scaleX(-1); }
+  .script .w { transition: color .15s linear; }
+  .script .w.read { color: var(--spoken, #FFB000); }
+  .script .w.cur {
+    text-decoration: underline; text-decoration-color: var(--spoken, #FFB000);
+    text-decoration-thickness: .08em; text-underline-offset: .18em;
+  }
+  .setting select {
+    grid-column: 1 / -1; min-height: 44px; border-radius: 10px; padding: 0 12px;
+    background: var(--surface); border: 1px solid var(--line);
+  }
+  .ctl[aria-pressed="true"] { border-color: #FFB000; color: #FFB000; }
   .guide {
     position: absolute; left: 0; right: 0; top: 32vh; height: 0;
     border-top: 2px solid rgba(255,176,0,.55); pointer-events: none;
@@ -240,10 +251,16 @@
     border-radius: 14px; min-height: 52px; font-weight: 700;
   }
   .starts { display: grid; gap: 10px; }
+  .quality { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .quality > span { font-weight: 700; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button { background: var(--surface); border: 0; min-height: 44px; padding: 0 18px; font-weight: 700; }
+  .seg button[aria-pressed="true"] { background: var(--amber-fill); color: var(--amber-ink); }
+  .resbadge { pointer-events: none; }
   .start.secondary { background: var(--surface); color: var(--ink); border: 2px solid var(--amber-fill); }
 
   @media (prefers-reduced-motion: reduce) {
-    .toast, .controls { transition: none; }
+    .toast, .controls, .script .w { transition: none; }
   }
 </style>
 </head>
@@ -261,7 +278,28 @@
   <textarea id="text" placeholder="Paste or type your script here." aria-label="Script"></textarea>
   <div class="meta" id="meta">0 words</div>
 
-  <div class="setting">
+  <div class="quality">
+    <span id="modeLabel">Scrolling</span>
+    <div class="seg" role="group" aria-labelledby="modeLabel">
+      <button type="button" data-mode="auto">Auto speed</button>
+      <button type="button" data-mode="voice">Follow my voice</button>
+    </div>
+  </div>
+
+  <div class="setting" id="langRow">
+    <label for="lang">Voice language</label>
+    <span></span>
+    <select id="lang">
+      <option value="en-US">English (US)</option>
+      <option value="en-GB">English (UK)</option>
+      <option value="nl-BE">Nederlands (België)</option>
+      <option value="nl-NL">Nederlands (Nederland)</option>
+      <option value="fr-BE">Français (Belgique)</option>
+      <option value="ro-RO">Română</option>
+    </select>
+  </div>
+
+  <div class="setting" id="speedRow">
     <label for="speed">Speed</label>
     <output id="speedOut" for="speed">5</output>
     <input type="range" id="speed" min="1" max="20" step="1" value="5">
@@ -284,6 +322,7 @@
     <div class="pickers">
       <label class="picker"><input type="color" id="bgColor" value="#000000"> Background</label>
       <label class="picker"><input type="color" id="fgColor" value="#F5F5F0"> Text</label>
+      <label class="picker"><input type="color" id="spokenColor" value="#FFB000"> Read words</label>
     </div>
     <div class="setting">
       <label for="bgAlpha">Background strength</label>
@@ -297,6 +336,14 @@
     <label for="camDim">Camera dimming</label>
     <output id="camDimOut" for="camDim">30%</output>
     <input type="range" id="camDim" min="0" max="80" step="5" value="30">
+  </div>
+
+  <div class="quality">
+    <span id="qLabel">Video quality</span>
+    <div class="seg" role="group" aria-labelledby="qLabel">
+      <button type="button" data-q="1080">1080p</button>
+      <button type="button" data-q="2160">4K</button>
+    </div>
   </div>
 
   <div class="starts">
@@ -341,6 +388,7 @@
     <button class="ctl" id="smallerBtn" type="button" aria-label="Smaller text">A−</button>
     <button class="ctl" id="biggerBtn" type="button" aria-label="Bigger text">A+</button>
     <button class="ctl" id="mirrorBtn" type="button" aria-label="Mirror text">⇋</button>
+    <button class="ctl" id="voiceBtn" type="button" aria-label="Follow my voice">🎙</button>
   </div>
 </section>
 
@@ -381,6 +429,9 @@
   let camMode = false;
   camDim.value = store.get('camDim', '30');
   camDim.addEventListener('input', () => applyColours());
+  const spokenColor = $('spokenColor');
+  spokenColor.value = store.get('spoken', '#FFB000');
+  spokenColor.addEventListener('input', () => applyColours());
   bgColor.value = store.get('bg', '#000000');
   fgColor.value = store.get('fg', '#F5F5F0');
   bgAlpha.value = store.get('alpha', '100');
@@ -397,6 +448,8 @@
     $('camDimOut').textContent = camDim.value + '%';
     store.set('camDim', camDim.value);
     stage.style.setProperty('--stage-text', fgColor.value);
+    stage.style.setProperty('--spoken', spokenColor.value);
+    store.set('spoken', spokenColor.value);
     // Fades only make sense on a dark background
     const n = parseInt(bgColor.value.slice(1), 16);
     const lum = (0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255)) / 255;
@@ -415,6 +468,24 @@
   text.addEventListener('input', () => { store.set('text', text.value); updateMeta(); });
   speed.addEventListener('input', () => { store.set('speed', speed.value); updateOutputs(); });
   size.addEventListener('input', () => { store.set('size', size.value); updateOutputs(); });
+
+  // ---------- Scroll mode ----------
+  let voiceMode = store.get('mode', 'auto') === 'voice';
+  const lang = $('lang');
+  lang.value = store.get('lang', 'en-US');
+  lang.addEventListener('change', () => store.set('lang', lang.value));
+  const modeBtns = document.querySelectorAll('.seg button[data-mode]');
+  function showMode() {
+    modeBtns.forEach(b => b.setAttribute('aria-pressed', String((b.dataset.mode === 'voice') === voiceMode)));
+    $('langRow').hidden = !voiceMode;
+    $('speedRow').hidden = voiceMode;
+    $('voiceBtn').setAttribute('aria-pressed', String(voiceMode));
+  }
+  function setMode(v) {
+    voiceMode = v; store.set('mode', v ? 'voice' : 'auto'); showMode();
+  }
+  modeBtns.forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode === 'voice')));
+  showMode();
 
   let toastTimer;
   function toast(msg) {
@@ -441,20 +512,168 @@
     text.value = ''; text.dispatchEvent(new Event('input')); text.focus();
   });
 
+  // ---------- Karaoke ----------
+  let words = [], tops = [], guideY = 0, readIdx = 0;
+  const guideEl = document.querySelector('.guide');
+  const normWord = w => w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+  function renderScript() {
+    script.textContent = '';
+    words = [];
+    const frag = document.createDocumentFragment();
+    text.value.split(/(\s+)/).forEach(tok => {
+      if (!tok) return;
+      if (/^\s+$/.test(tok)) { frag.appendChild(document.createTextNode(tok)); return; }
+      const el = document.createElement('span');
+      el.className = 'w'; el.textContent = tok;
+      frag.appendChild(el);
+      words.push({ el, norm: normWord(tok) });
+    });
+    script.appendChild(frag);
+    readIdx = 0;
+  }
+  function computeTops() {
+    tops = words.map(w => w.el.offsetTop);
+    guideY = guideEl.offsetTop;
+  }
+  const lineH = () => Number(size.value) * 1.3;
+  function setReadIndex(n) {
+    n = Math.max(0, Math.min(words.length, n));
+    if (n === readIdx) return;
+    if (words[readIdx]) words[readIdx].el.classList.remove('cur');
+    if (n > readIdx) for (let i = readIdx; i < n; i++) words[i].el.classList.add('read');
+    else for (let i = n; i < readIdx; i++) words[i].el.classList.remove('read');
+    readIdx = n;
+    if (words[readIdx]) words[readIdx].el.classList.add('cur');
+    wpmMark();
+  }
+  // Number of words whose line has passed the reading line
+  function indexAtGuide() {
+    const y = scroller.scrollTop + guideY - lineH() * 0.5;
+    let lo = 0, hi = tops.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (tops[m] < y) lo = m + 1; else hi = m; }
+    return lo;
+  }
+
+  // Words per minute over the last 8 seconds
+  let wpmHist = [], wpmShown = 0, wpmTimer = 0;
+  function wpmMark() { wpmHist.push([performance.now(), readIdx]); }
+  function wpmReset() { wpmHist = [[performance.now(), readIdx]]; wpmShown = 0; showWpm(); }
+  function wpmCalc() {
+    const now = performance.now();
+    wpmHist = wpmHist.filter(h => now - h[0] < 8000);
+    if (wpmHist.length < 2) return 0;
+    const first = wpmHist[0], lastH = wpmHist[wpmHist.length - 1];
+    const span = (now - first[0]) / 60000;
+    return span > 0.03 ? Math.max(0, Math.round((lastH[1] - first[1]) / span)) : 0;
+  }
+  function showWpm() {
+    const w = wpmShown ? wpmShown + ' wpm' : '— wpm';
+    readout.textContent = (voiceMode ? 'Voice' : 'Speed ' + speed.value) + '  ·  ' + size.value + ' px  ·  ' + w;
+    wpmBadge.textContent = w;
+  }
+
+  // ---------- Voice follow (speech recognition) ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, wantVoice = false, consumed = new Map(), voiceBlocked = false;
+  function lev(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 9;
+    const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = d[0]; d[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const t = d[j];
+        d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = t;
+      }
+    }
+    return d[b.length];
+  }
+  function match(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const L = Math.max(a.length, b.length);
+    if (Math.min(a.length, b.length) < 4) return false;
+    return lev(a, b) <= (L >= 7 ? 2 : 1);
+  }
+  const skipEmpty = i => { while (i < words.length && !words[i].norm) i++; return i; };
+  // Move the reading position forward to match what was just said
+  function align(spoken, from, isFinal) {
+    let ptr = skipEmpty(readIdx), lastMatched = false;
+    for (let a = from; a < spoken.length; a++) {
+      const w = spoken[a], next = spoken[a + 1];
+      lastMatched = false;
+      const end = Math.min(words.length, ptr + 12);
+      for (let k = ptr; k < end; k++) {
+        if (!match(words[k].norm, w)) continue;
+        const k2 = skipEmpty(k + 1);
+        const pair = next !== undefined && k2 < words.length && match(words[k2].norm, next);
+        if (k === ptr || w.length >= 5 || pair) { ptr = skipEmpty(k + 1); lastMatched = true; break; }
+      }
+    }
+    if (ptr > readIdx) setReadIndex(ptr);
+    // Re-check an unmatched last interim word when more words arrive
+    return isFinal || lastMatched ? spoken.length : Math.max(from, spoken.length - 1);
+  }
+  function startVoice() {
+    if (!SR) { toast('Voice follow is not supported in this browser. Using auto speed.'); setMode(false); return; }
+    if (voiceBlocked) return;
+    wantVoice = true;
+    consumed = new Map();
+    try {
+      rec = new SR();
+      rec.lang = lang.value; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+      rec.onresult = e => {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          const spoken = r[0].transcript.split(/\s+/).map(normWord).filter(Boolean);
+          const from = Math.min(consumed.get(i) || 0, spoken.length);
+          consumed.set(i, align(spoken, from, r.isFinal));
+        }
+      };
+      rec.onerror = e => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          voiceBlocked = true; wantVoice = false;
+          toast('Microphone blocked for voice follow. Using auto speed.'); setMode(false);
+        } else if (e.error === 'network') {
+          toast('Voice follow needs internet');
+        }
+      };
+      rec.onend = () => { rec = null; if (wantVoice && playing && voiceMode) setTimeout(() => { if (wantVoice && playing && voiceMode && !rec) startVoice(); }, 150); };
+      rec.start();
+    } catch (err) { rec = null; }
+  }
+  function stopVoice() {
+    wantVoice = false;
+    if (rec) { try { rec.abort(); } catch {} rec = null; }
+  }
+
   // ---------- Prompter ----------
   let playing = false, raf = 0, last = 0, pos = 0, wakeLock = null, idleTimer, countTimer;
 
   // Speed level -> pixels per second, scaled a little with text size so pacing feels similar
   const pxPerSec = () => Number(speed.value) * 9 * (Number(size.value) / 56) ** 0.6;
 
+  let endTimer = 0;
   function tick(t) {
     if (!playing) return;
     const dt = Math.min(0.1, (t - last) / 1000); last = t;
-    pos += pxPerSec() * dt;
-    scroller.scrollTop = pos;
-    if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) { pause(); return; }
+    if (voiceMode && voiceActive) {
+      // Glide so the next word to say sits on the reading line
+      const i = Math.min(readIdx, tops.length - 1);
+      const target = i >= 0 ? tops[i] - guideY : 0;
+      pos += (target - pos) * Math.min(1, dt * 5);
+      scroller.scrollTop = pos;
+      if (readIdx >= words.length && !endTimer) endTimer = setTimeout(() => { endTimer = 0; pause(); }, 1200);
+    } else {
+      pos += pxPerSec() * dt;
+      scroller.scrollTop = pos;
+      setReadIndex(indexAtGuide());
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) { setReadIndex(words.length); pause(); return; }
+    }
+    if (t - wpmTimer > 500) { wpmTimer = t; wpmShown = wpmCalc(); showWpm(); }
     raf = requestAnimationFrame(tick);
   }
+  let voiceActive = false;
 
   async function keepAwake() {
     try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch {}
@@ -466,12 +685,20 @@
     clearInterval(countTimer);
     count.classList.remove('on');
     playing = true; pos = scroller.scrollTop; last = performance.now();
+    computeTops();
+    setReadIndex(indexAtGuide());
+    wpmReset();
     stage.classList.add('playing'); playBtn.textContent = 'Pause';
     keepAwake(); armIdle();
+    voiceActive = voiceMode;
+    if (voiceMode) startVoice();
+    voiceActive = voiceMode;
     raf = requestAnimationFrame(tick);
   }
   function pause() {
     playing = false; cancelAnimationFrame(raf);
+    clearTimeout(endTimer); endTimer = 0;
+    stopVoice(); voiceActive = false;
     clearInterval(countTimer); count.classList.remove('on');
     stage.classList.remove('playing', 'idle'); playBtn.textContent = 'Play';
   }
@@ -503,10 +730,12 @@
     camMode = withCamera === true;
     stage.classList.toggle('camera', camMode);
     applyColours();
-    script.textContent = text.value;
+    renderScript();
     updateOutputs(); applyMirror();
     stage.classList.add('on');
     scroller.scrollTop = 0; pos = 0;
+    computeTops(); wpmReset();
+    if (words[0]) words[0].el.classList.add('cur');
     document.body.style.overflow = 'hidden';
     try { document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); } catch {}
     keepAwake();
@@ -527,6 +756,7 @@
   }
 
   function nudgeSpeed(d) {
+    if (voiceMode) { toast('In voice mode the text follows your voice'); return; }
     speed.value = Math.max(1, Math.min(20, Number(speed.value) + d));
     store.set('speed', speed.value); updateOutputs();
   }
@@ -535,6 +765,7 @@
     size.value = Math.max(24, Math.min(160, Number(size.value) + d));
     store.set('size', size.value); updateOutputs();
     scroller.scrollTop = ratio * scroller.scrollHeight; pos = scroller.scrollTop;
+    computeTops();
   }
 
   $('startBtn').addEventListener('click', () => openStage(false));
@@ -545,13 +776,31 @@
     lastVideo = null; $('savePanel').classList.remove('on');
     closeStage();
   });
-  $('restartBtn').addEventListener('click', () => { pause(); scroller.scrollTop = 0; pos = 0; });
+  $('restartBtn').addEventListener('click', () => { pause(); scroller.scrollTop = 0; pos = 0; setReadIndex(0); wpmReset(); });
+  $('voiceBtn').addEventListener('click', () => {
+    const wasPlaying = playing;
+    if (wasPlaying) pause();
+    setMode(!voiceMode);
+    toast(voiceMode ? 'Follow my voice: on' : 'Auto speed: on');
+    showWpm();
+    if (wasPlaying) play();
+  });
+  window.addEventListener('resize', () => { if (stage.classList.contains('on')) computeTops(); });
   playBtn.addEventListener('click', toggle);
   $('fasterBtn').addEventListener('click', () => nudgeSpeed(1));
   $('slowerBtn').addEventListener('click', () => nudgeSpeed(-1));
   $('biggerBtn').addEventListener('click', () => nudgeSize(8));
   $('smallerBtn').addEventListener('click', () => nudgeSize(-8));
   $('mirrorBtn').addEventListener('click', () => { mirrored = !mirrored; store.set('mirror', mirrored ? '1' : '0'); applyMirror(); });
+
+  // ---------- Video quality ----------
+  let quality = store.get('quality', '1080') === '2160' ? '2160' : '1080';
+  const qBtns = document.querySelectorAll('.seg button[data-q]');
+  const showQuality = () => qBtns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.q === quality)));
+  qBtns.forEach(b => b.addEventListener('click', () => { quality = b.dataset.q; store.set('quality', quality); showQuality(); }));
+  showQuality();
+  let camW = 0, camH = 0;
+  const is4k = () => Math.max(camW, camH) >= 3000;
 
   // ---------- Camera ----------
   const cam = $('cam');
@@ -599,7 +848,13 @@
   lvMinus.addEventListener('click', e => { e.stopPropagation(); setLevel(level - 1); });
   lvPlus.addEventListener('click', e => { e.stopPropagation(); setLevel(level + 1); });
   showLevel();
-  $('cambar').insertBefore(lvPlus, $('flipBtn'));
+  const wpmBadge = document.createElement('span');
+  wpmBadge.className = 'chip resbadge';
+  $('cambar').insertBefore(wpmBadge, $('flipBtn'));
+  const resBadge = document.createElement('span');
+  resBadge.className = 'chip resbadge';
+  $('cambar').insertBefore(resBadge, $('flipBtn'));
+  $('cambar').insertBefore(lvPlus, resBadge);
   $('cambar').insertBefore(lvOut, lvPlus);
   $('cambar').insertBefore(lvMinus, lvOut);
 
@@ -683,7 +938,9 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       toast('Camera needs the https:// link (GitHub Pages)'); return false;
     }
-    const vc = { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
+    const vc = quality === '2160'
+      ? { facingMode: facing, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } }
+      : { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
     // Raw microphone: the default "call" processing makes voices sound crackly and pumped
     const ac = {
       echoCancellation: false, noiseSuppression: false, autoGainControl: false,
@@ -698,6 +955,12 @@
     video.srcObject = camStream;
     try { await video.play(); } catch {}
     stage.classList.toggle('selfie', facing === 'user');
+    // Show what the camera really delivers; browsers may cap below what was asked
+    const st = camStream.getVideoTracks()[0].getSettings();
+    camW = st.width || video.videoWidth; camH = st.height || video.videoHeight;
+    const longSide = Math.max(camW, camH), shortSide = Math.min(camW, camH);
+    resBadge.textContent = longSide >= 3000 ? '4K' : shortSide ? shortSide + 'p' : '';
+    if (quality === '2160' && longSide < 3000) toast('This phone\'s browser allows ' + shortSide + 'p max, not 4K');
     updatePreview();
     return true;
   }
@@ -723,7 +986,8 @@
     const list = [
       'video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.4d0028,mp4a.40.2',
       'video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a.40.2',
-      'video/mp4', 'video/webm;codecs=h264,opus', 'video/x-matroska;codecs=avc1,opus',
+      'video/mp4;codecs=avc1,opus', 'video/mp4;codecs=avc1',
+      'video/webm;codecs=h264,opus', 'video/x-matroska;codecs=avc1,opus', 'video/mp4',
       'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'
     ];
     for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch {} }
@@ -745,7 +1009,8 @@
       out = new MediaStream([...camStream.getVideoTracks(), ...camStream.getAudioTracks()]);
     }
     const mime = pickMime();
-    const opts = { videoBitsPerSecond: 6000000, audioBitsPerSecond: 128000 };
+    const opts = { videoBitsPerSecond: is4k() ? 40000000 : 10000000, audioBitsPerSecond: 160000 };
+    if (is4k() && filtered()) toast('Filters at 4K can stutter. Use Original for the smoothest 4K.');
     if (mime) opts.mimeType = mime;
     try { recorder = new MediaRecorder(out, opts); }
     catch { try { recorder = new MediaRecorder(out, mime ? { mimeType: mime } : undefined); } catch { recorder = new MediaRecorder(out); } }
@@ -820,6 +1085,9 @@
     const h264 = /Video:\s*h264/i.test(log);
     const hasAudio = /Audio:/i.test(log);
     const aac = /Audio:\s*aac/i.test(log);
+    const dims = /Video:[^\n]*?(\d{3,5})x(\d{3,5})/.exec(log);
+    const bigSource = !!dims && Math.min(+dims[1], +dims[2]) > 1080;
+    if (!h264 && bigSource) toast('This phone can\'t record 4K as MP4, so it is converted at 1080p');
     info(h264 ? 'Making MP4…' : 'Converting to MP4… 0%');
     const onProg = ({ progress }) => {
       if (!h264 && progress >= 0 && progress <= 1) info('Converting to MP4… ' + Math.round(progress * 100) + '%');
@@ -828,7 +1096,7 @@
     const args = ['-i', inName,
       ...(h264 ? ['-c:v', 'copy']
                : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p', '-r', '30',
-                  '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2']),
+                  '-vf', bigSource ? "scale='if(gt(iw,ih),-2,1080)':'if(gt(iw,ih),1080,-2)'" : 'scale=trunc(iw/2)*2:trunc(ih/2)*2']),
       ...(hasAudio ? (aac ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '160k', '-ar', '48000']) : []),
       '-movflags', '+faststart', '-y', 'out.mp4'];
     const code = await f.exec(args);
@@ -882,7 +1150,7 @@
   scroller.addEventListener('click', toggle);
   stage.addEventListener('pointerdown', armIdle);
   // Manual scrolling while paused keeps position in sync
-  scroller.addEventListener('scroll', () => { if (!playing) pos = scroller.scrollTop; });
+  scroller.addEventListener('scroll', () => { if (!playing) { pos = scroller.scrollTop; setReadIndex(indexAtGuide()); } });
 
   document.addEventListener('keydown', e => {
     if (!stage.classList.contains('on')) return;

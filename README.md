@@ -23,6 +23,15 @@ Open the link on your phone, then use **Add to Home screen** (Chrome: ⋮ menu; 
 - `⇋`: mirror the text
 - `✕`: back to the editor
 
+## Karaoke and voice follow
+
+Words you have read light up in the "Read words" colour, and the next word is underlined.
+
+- **Auto speed**: the text scrolls at the set speed and words light up as they pass the reading line.
+- **Follow my voice**: the phone listens and the text moves with you. Pause and it waits; speed up and it follows. Pick the language you speak in "Voice language". Uses the phone's speech recognition, which needs internet on most phones.
+- The live words-per-minute shows at the top (in camera mode, in the top bar).
+- 🎙 on the control bar switches between the two modes while reading.
+
 ## Camera mode
 
 Tap **Start with camera**. Your camera fills the screen with the script on top.
@@ -34,6 +43,10 @@ Tap **Start with camera**. Your camera fills the screen with the script on top.
 - The microphone records raw, without the phone's call-style voice processing, for a natural sound.
 - The saved video contains only you and the filter, not the script text.
 - "Camera dimming" in the editor darkens the camera behind the text so it stays readable.
+
+### Video quality
+
+Choose 1080p or 4K in the editor. The badge in the camera bar shows what the camera really delivers: some phone browsers cap at 1080p even when 4K is asked for. For 4K, use the Original filter; filters at 4K can stutter.
 
 ### MP4 export
 
