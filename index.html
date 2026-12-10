@@ -490,7 +490,7 @@
   let toastTimer;
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), Math.max(1800, msg.length * 60));
   }
 
   $('pasteBtn').addEventListener('click', async () => {
@@ -575,6 +575,15 @@
   // ---------- Voice follow (speech recognition) ----------
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   let rec = null, wantVoice = false, consumed = new Map(), voiceBlocked = false;
+  let heardAudio = false, voiceWatch = 0;
+  // Voice follow can't hear the mic: keep the text moving at auto speed
+  function voiceFallback(msg) {
+    clearTimeout(voiceWatch);
+    if (!voiceActive) return;
+    voiceActive = false; stopVoice();
+    pos = scroller.scrollTop;
+    toast(msg || 'Voice follow can\'t hear the mic here. Scrolling at auto speed.');
+  }
   function lev(a, b) {
     if (Math.abs(a.length - b.length) > 2) return 9;
     const d = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -630,7 +639,9 @@
           consumed.set(i, align(spoken, from, r.isFinal));
         }
       };
+      rec.onaudiostart = () => { heardAudio = true; clearTimeout(voiceWatch); };
       rec.onerror = e => {
+        if (e.error === 'audio-capture') { voiceFallback(); return; }
         if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
           voiceBlocked = true; wantVoice = false;
           toast('Microphone blocked for voice follow. Using auto speed.'); setMode(false);
@@ -638,12 +649,23 @@
           toast('Voice follow needs internet');
         }
       };
-      rec.onend = () => { rec = null; if (wantVoice && playing && voiceMode) setTimeout(() => { if (wantVoice && playing && voiceMode && !rec) startVoice(); }, 150); };
-      rec.start();
-    } catch (err) { rec = null; }
+      rec.onend = () => { rec = null; if (wantVoice && playing && voiceActive) setTimeout(() => { if (wantVoice && playing && voiceActive && !rec) startVoice(); }, 150); };
+      // Share the camera's microphone with speech recognition where the browser allows it
+      const camAudio = camStream && camStream.getAudioTracks()[0];
+      let started = false;
+      if (camAudio && camAudio.readyState === 'live') {
+        try { rec.start(camAudio); started = true; } catch { started = false; }
+      }
+      if (!started) rec.start();
+      if (!heardAudio) {
+        clearTimeout(voiceWatch);
+        voiceWatch = setTimeout(() => { if (!heardAudio && playing && voiceMode) voiceFallback(); }, 3500);
+      }
+    } catch (err) { rec = null; voiceFallback(); }
   }
   function stopVoice() {
     wantVoice = false;
+    clearTimeout(voiceWatch);
     if (rec) { try { rec.abort(); } catch {} rec = null; }
   }
 
@@ -690,9 +712,10 @@
     wpmReset();
     stage.classList.add('playing'); playBtn.textContent = 'Pause';
     keepAwake(); armIdle();
+    heardAudio = false;
     voiceActive = voiceMode;
     if (voiceMode) startVoice();
-    voiceActive = voiceMode;
+    if (!SR) voiceActive = false;
     raf = requestAnimationFrame(tick);
   }
   function pause() {
@@ -742,6 +765,7 @@
     if (camMode) {
       const ok = await startCamera();
       if (!ok) { closeStage(); return; }
+      toast('Tap ● to record, or tap the text to start');
     } else {
       countdownThenPlay();
     }
